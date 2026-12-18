@@ -16,6 +16,7 @@ upper_layer/spark_output/
 tools/cloudflared.exe
 tools/cloudflared
 tools/qr.png
+tools/maozi_qr.png
 tools/latest_url.txt
 
 # ---- 已过时的旧验收 deck 生成脚本（引用的图片已不存在，请勿以此为准） ----

@@ -11,7 +11,7 @@
 <section class="hero"><article class="card main"><h2>当前温度</h2><div class="reading"><strong id="temp">--</strong><span>°C</span></div><div class="trend" id="prediction">预测一小时后：-- °C</div><div class="meta"><div><b id="device">--</b>设备</div><div><b id="uptime">--</b>运行时间</div><div><b id="light">--</b>光照 ADC</div></div></article><article class="card comfort"><h2>舒适度状态</h2><div class="ring"><span id="comfortScore">--</span></div><p id="comfortText">等待传感器数据</p></article></section>
 <section class="grid"><article class="card metric"><div class="metric-head"><h3>空气温度</h3><span class="icon">☀</span></div><div class="metric-value"><span id="temp2">--</span><small> °C</small></div><div class="bar"><i id="tempBar" style="width:0%"></i></div></article><article class="card metric humidity"><div class="metric-head"><h3>相对湿度</h3><span class="icon">💧</span></div><div class="metric-value"><span id="humidity">--</span><small> %RH</small></div><div class="bar"><i id="humidityBar" style="width:0%"></i></div></article>
 <article class="card card-wide"><div class="wide-head"><h2>最近一小时趋势</h2><span class="updated" id="updated">等待数据</span></div><div class="chart"><svg viewBox="0 0 900 190" preserveAspectRatio="none"><line class="axis" x1="0" y1="25" x2="900" y2="25"/><line class="axis" x1="0" y1="95" x2="900" y2="95"/><line class="axis" x1="0" y1="165" x2="900" y2="165"/><polyline id="tempLine" class="temp-line" points=""/><polyline id="humLine" class="hum-line" points=""/></svg></div><div class="legend"><span><i class="t"></i>温度 °C</span><span><i class="h"></i>湿度 %RH</span></div></article></section>
-<article class="card card-wide" style="margin-top:20px"><div class="wide-head"><h2>最近 1 分钟统计（Spark 窗口）</h2><span class="updated" id="windowUpdated">等待窗口</span></div><div class="window-grid"><div><b id="windowSamples">--</b><span>样本数</span></div><div><b id="tempMean">--</b><span>温度均值 °C</span></div><div><b id="tempVar">--</b><span>温度方差</span></div><div><b id="humMean">--</b><span>湿度均值 %RH</span></div><div><b id="humVar">--</b><span>湿度方差</span></div><div><b id="windowAlert">--</b><span>窗口状态</span></div></div></article><article class="card card-wide" id="qrCard" style="margin-top:20px"><div class="wide-head"><h2>手机扫码查看</h2><span class="updated" id="qrNote"></span></div><div style="display:flex;gap:22px;align-items:center;margin-top:14px;flex-wrap:wrap"><div id="qrBox" style="width:156px;height:156px;flex:0 0 auto"></div><div style="flex:1;min-width:220px"><div id="qrUrl" style="font-weight:700;font-size:15px;word-break:break-all;color:#16243f"></div><p style="margin:8px 0 0;color:#73809a;font-size:14px" id="qrTip"></p></div></div></article><div class="footer">数据来自 ESP32-WROOM-32 · 经 EMQX 实时推送 · GitHub Pages 静态看板</div></main>
+<article class="card card-wide" style="margin-top:20px"><div class="wide-head"><h2>最近 1 分钟统计（Spark 窗口）</h2><span class="updated" id="windowUpdated">等待窗口</span></div><div class="window-grid"><div><b id="windowSamples">--</b><span>样本数</span></div><div><b id="tempMean">--</b><span>温度均值 °C</span></div><div><b id="tempVar">--</b><span>温度方差</span></div><div><b id="humMean">--</b><span>湿度均值 %RH</span></div><div><b id="humVar">--</b><span>湿度方差</span></div><div><b id="windowAlert">--</b><span>窗口状态</span></div></div></article><article class="card card-wide" id="qrCard" style="margin-top:20px"><div class="wide-head"><h2>手机扫码查看</h2><span class="updated" id="qrNote"></span></div><div style="display:flex;gap:22px;align-items:center;margin-top:14px;flex-wrap:wrap"><div id="qrBox" style="width:156px;height:156px;flex:0 0 auto"></div><div style="flex:1;min-width:220px"><div id="qrUrl" style="font-weight:700;font-size:15px;word-break:break-all;color:#16243f"></div><p style="margin:8px 0 0;color:#73809a;font-size:14px" id="qrTip"></p></div></div></article><div class="footer">数据来自 ESP32-WROOM-32 · 实时云端推送看板</div></main>
 <script>
 /* qrcode-generator 1.4.4 (c) Kazuhiko Arase, MIT License, https://github.com/kazuhikoarase/qrcode-generator */
 //---------------------------------------------------------------------
@@ -2317,10 +2317,13 @@ var qrcode = function() {
 const $=id=>document.getElementById(id);
 const fmt=v=>Number.isFinite(Number(v))?Number(v).toFixed(1):'--';
 const qs=new URLSearchParams(location.search);
-const BROKER_URL=qs.get('broker')||'wss://broker-cn.emqx.io:8084/mqtt';
-const TOPIC=qs.get('topic')||'esp32-dht11/wsk040826/snapshot';
-const PUBLIC_URL='https://wsk040826.github.io/esp32_dht11/';
+const UID=(qs.get('uid')||'').trim();
+const IS_BEMFA=Boolean(UID);
+const BROKER_URL=qs.get('broker')||(IS_BEMFA?'wss://bemfa.com:9504/wss':'wss://broker-cn.emqx.io:8084/mqtt');
+const TOPIC=qs.get('topic')||(IS_BEMFA?'HIzL2yhr0004':'esp32-dht11/wsk040826/snapshot');
+const PUBLIC_URL='https://qu96yseu7-mqtt-10d3i4do.maozi.io/';
 let lastReceivedMs=0;
+let liveHistory=[];
 
 function setStatus(ok, label){
   $('status').classList.toggle('offline',!ok);
@@ -2371,12 +2374,23 @@ function points(rows,key,min,max){
 }
 function onSnapshot(snap){
   if(!snap||typeof snap!=='object')return;
-  if(snap.latest)renderLatest(snap.latest, snap.received_at);
-  if(Array.isArray(snap.history)&&snap.history.length){
-    $('tempLine').setAttribute('points',points(snap.history,'temperature_c',16,32));
-    $('humLine').setAttribute('points',points(snap.history,'humidity_rh',0,100));
+  const receivedAt=snap.received_at||snap.r;
+  const latest=snap.latest||snap.d;
+  if(latest){
+    renderLatest(latest, receivedAt);
+    liveHistory.unshift({temperature_c:latest.temperature_c,humidity_rh:latest.humidity_rh});
+    if(liveHistory.length>60)liveHistory.length=60;
   }
-  const win=snap.window;
+  let rows=null;
+  if(Array.isArray(snap.history)&&snap.history.length){rows=snap.history;}
+  else if(Array.isArray(snap.h)&&snap.h.length){rows=snap.h.map(x=>({temperature_c:x[0],humidity_rh:x[1]}));liveHistory=rows.slice();}
+  else if(liveHistory.length){rows=liveHistory;}
+  if(rows){
+    $('tempLine').setAttribute('points',points(rows,'temperature_c',16,32));
+    $('humLine').setAttribute('points',points(rows,'humidity_rh',0,100));
+  }
+  let win=snap.window;
+  if(!win&&snap.w){win={window_end:snap.w.e,sample_count:snap.w.n,temperature_mean:snap.w.tm,temperature_variance:snap.w.tv,humidity_mean:snap.w.hm,humidity_variance:snap.w.hv,threshold_alert:snap.w.a};}
   if(win&&win.sample_count){
     $('windowSamples').textContent=win.sample_count;
     $('tempMean').textContent=fmt(win.temperature_mean);
@@ -2413,7 +2427,7 @@ function connectMqtt(){
   catch(e){ setStatus(false,'连接失败，重试中'); reconnTimer=setTimeout(connectMqtt,3000); return; }
   ws.binaryType='arraybuffer';
   ws.onopen=()=>{
-    const cid='web-'+Math.random().toString(16).slice(2,10);
+    const cid=IS_BEMFA?UID:('web-'+Math.random().toString(16).slice(2,10));
     ws.send(pktConnect(cid));
     pingTimer=setInterval(()=>{if(ws&&ws.readyState===1)ws.send(new Uint8Array([0xC0,0x00]));},25000);
   };

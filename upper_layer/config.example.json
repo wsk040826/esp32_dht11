@@ -7,5 +7,8 @@
   "database": "environment.db",
   "cloud_mqtt_host": "broker-cn.emqx.io",
   "cloud_mqtt_port": 1883,
-  "cloud_mqtt_topic": "esp32-dht11/wsk040826/snapshot"
+  "cloud_mqtt_topic": "esp32-dht11/wsk040826/snapshot",
+  "bemfa_uid": "",
+  "bemfa_topic": "HIzL2yhr0004",
+  "bemfa_type": 1
 }

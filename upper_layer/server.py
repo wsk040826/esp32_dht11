@@ -1,5 +1,5 @@
 """MQTT -> SQLite upper-layer collector for the ESP32 monitor."""
-import json, os, socket, sqlite3, threading, statistics
+import json, os, socket, sqlite3, threading, statistics, urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -21,9 +21,14 @@ CFG["http_port"] = int(os.getenv("HTTP_PORT", CFG["http_port"]))
 CFG["cloud_mqtt_host"] = os.getenv("CLOUD_MQTT_HOST", CFG.get("cloud_mqtt_host", ""))
 CFG["cloud_mqtt_port"] = int(os.getenv("CLOUD_MQTT_PORT", CFG.get("cloud_mqtt_port", 1883)))
 CFG["cloud_mqtt_topic"] = os.getenv("CLOUD_MQTT_TOPIC", CFG.get("cloud_mqtt_topic", "esp32-dht11/wsk040826/snapshot"))
+CFG["bemfa_uid"] = os.getenv("BEMFA_UID", CFG.get("bemfa_uid", ""))
+CFG["bemfa_topic"] = os.getenv("BEMFA_TOPIC", CFG.get("bemfa_topic", ""))
+CFG["bemfa_type"] = int(os.getenv("BEMFA_TYPE", CFG.get("bemfa_type", 1)))
 DB_PATH = os.path.join(BASE, CFG.get("database", "environment.db"))
 DB_LOCK = threading.Lock()
 CLOUD_CLIENT = None
+BEMFA_EVENT = threading.Event()
+BEMFA_LAST_ERR = None
 
 def init_db():
     with sqlite3.connect(DB_PATH) as db:
@@ -61,7 +66,48 @@ def build_cloud_snapshot():
         "history": [{"received_at": r[0], "temperature_c": r[1], "humidity_rh": r[2]} for r in hist],
     }
 
+def build_compact_snapshot():
+    with DB_LOCK, sqlite3.connect(DB_PATH) as db:
+        row = db.execute("SELECT raw_json, received_at FROM telemetry ORDER BY id DESC LIMIT 1").fetchone()
+        if not row: return None
+        hist = db.execute("SELECT temperature_c, humidity_rh FROM telemetry ORDER BY id DESC LIMIT 30").fetchall()
+        win = db.execute("SELECT window_end, sample_count, temperature_mean, temperature_variance, humidity_mean, humidity_variance, threshold_alert FROM window_stats ORDER BY id DESC LIMIT 1").fetchone()
+    snap = {"r": row[1], "d": json.loads(row[0]), "h": [[round(float(r[0]), 1) if r[0] is not None else None, round(float(r[1]), 1) if r[1] is not None else None] for r in hist]}
+    if win:
+        snap["w"] = {"e": win[0], "n": win[1], "tm": round(float(win[2]), 2), "tv": round(float(win[3]), 3), "hm": round(float(win[4]), 2), "hv": round(float(win[5]), 3), "a": win[6]}
+    return snap
+
+def bemfa_worker():
+    global BEMFA_LAST_ERR
+    uid = (CFG.get("bemfa_uid") or "").strip()
+    topic = (CFG.get("bemfa_topic") or "").strip()
+    btype = int(CFG.get("bemfa_type", 1))
+    print(f"Bemfa bridge enabled: topic={topic}, type={btype} (HTTPS postJsonMsg)")
+    ok_printed = False
+    while True:
+        BEMFA_EVENT.wait(timeout=30)
+        BEMFA_EVENT.clear()
+        try:
+            snap = build_compact_snapshot()
+            if not snap: continue
+            msg = json.dumps(snap, ensure_ascii=False, separators=(",", ":"))
+            body = json.dumps({"uid": uid, "topic": topic, "type": btype, "msg": msg}, ensure_ascii=False).encode("utf-8")
+            req = urllib.request.Request("https://apis.bemfa.com/va/postJsonMsg", data=body, headers={"Content-Type": "application/json; charset=utf-8"})
+            with urllib.request.urlopen(req, timeout=6) as r:
+                resp = json.loads(r.read().decode("utf-8", "replace"))
+            if resp.get("code") == 0:
+                if not ok_printed: print("Bemfa push OK ->", topic); ok_printed = True
+                BEMFA_LAST_ERR = None
+            else:
+                err = str(resp)
+                if err != BEMFA_LAST_ERR: print("Bemfa push failed:", err); BEMFA_LAST_ERR = err
+        except Exception as exc:
+            err = str(exc)
+            if err != BEMFA_LAST_ERR: print("Bemfa push error (check VPN/network):", err); BEMFA_LAST_ERR = err
+
 def publish_cloud_snapshot():
+    if (CFG.get("bemfa_uid") or "").strip() and (CFG.get("bemfa_topic") or "").strip():
+        BEMFA_EVENT.set()
     if CLOUD_CLIENT is None or not CFG.get("cloud_mqtt_host"): return
     try:
         snap = build_cloud_snapshot()
@@ -71,6 +117,9 @@ def publish_cloud_snapshot():
 
 def start_cloud_bridge():
     global CLOUD_CLIENT
+    if (CFG.get("bemfa_uid") or "").strip() and (CFG.get("bemfa_topic") or "").strip():
+        threading.Thread(target=bemfa_worker, daemon=True).start()
+        BEMFA_EVENT.set()
     host = (CFG.get("cloud_mqtt_host") or "").strip()
     if not host: return
     def _on_connect(client, userdata, flags, reason_code, properties=None):
