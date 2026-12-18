@@ -1,0 +1,91 @@
+"""MQTT -> SQLite upper-layer collector for the ESP32 monitor."""
+import json, os, sqlite3, threading, statistics
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+try:
+    import paho.mqtt.client as mqtt
+except ImportError:
+    raise SystemExit("缺少依赖，请先运行: python -m pip install -r requirements.txt")
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+CONFIG_PATH = os.path.join(BASE, "config.json")
+if os.path.exists(CONFIG_PATH):
+    with open(CONFIG_PATH, "r", encoding="utf-8") as f: CFG = json.load(f)
+else:
+    with open(os.path.join(BASE, "config.example.json"), "r", encoding="utf-8") as f: CFG = json.load(f)
+CFG["mqtt_host"] = os.getenv("MQTT_HOST", CFG["mqtt_host"])
+CFG["mqtt_port"] = int(os.getenv("MQTT_PORT", CFG["mqtt_port"]))
+CFG["http_host"] = os.getenv("HTTP_HOST", CFG["http_host"])
+CFG["http_port"] = int(os.getenv("HTTP_PORT", CFG["http_port"]))
+DB_PATH = os.path.join(BASE, CFG.get("database", "environment.db"))
+DB_LOCK = threading.Lock()
+
+def init_db():
+    with sqlite3.connect(DB_PATH) as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS telemetry (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, received_at TEXT NOT NULL,
+          device_id TEXT, temperature_c REAL, humidity_rh REAL, light_raw INTEGER,
+          predicted_temperature_1h REAL, threshold_alert INTEGER, prediction_alert INTEGER,
+          alarm_enabled INTEGER, dht_ok INTEGER, raw_json TEXT NOT NULL)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS window_stats (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, window_end TEXT NOT NULL,
+          sample_count INTEGER NOT NULL, temperature_mean REAL, temperature_variance REAL,
+          humidity_mean REAL, humidity_variance REAL, threshold_alert INTEGER NOT NULL)""")
+
+def update_10min_window():
+    """Strict 1-minute window statistics. Samples arrive every 2 seconds."""
+    with DB_LOCK, sqlite3.connect(DB_PATH) as db:
+        rows = db.execute("SELECT received_at, temperature_c, humidity_rh FROM telemetry WHERE received_at >= datetime('now','-1 minute') AND dht_ok=1 ORDER BY id").fetchall()
+        if not rows: return None
+        temps = [float(r[1]) for r in rows if r[1] is not None]; hums = [float(r[2]) for r in rows if r[2] is not None]
+        if not temps or not hums: return None
+        result = {"window_end": rows[-1][0], "sample_count": len(rows), "temperature_mean": statistics.fmean(temps), "temperature_variance": statistics.pvariance(temps), "humidity_mean": statistics.fmean(hums), "humidity_variance": statistics.pvariance(hums), "threshold_alert": int(statistics.fmean(temps) < 16 or statistics.fmean(temps) > 30 or statistics.fmean(hums) < 20 or statistics.fmean(hums) > 80)}
+        db.execute("INSERT INTO window_stats(window_end,sample_count,temperature_mean,temperature_variance,humidity_mean,humidity_variance,threshold_alert) VALUES(?,?,?,?,?,?,?)", tuple(result.values()))
+        return result
+
+def save_payload(payload):
+    data = json.loads(payload)
+    with DB_LOCK, sqlite3.connect(DB_PATH) as db:
+        db.execute("INSERT INTO telemetry VALUES (NULL,?,?,?,?,?,?,?,?,?,?,?)", (
+            datetime.now(timezone.utc).isoformat(), data.get("device_id"), data.get("temperature_c"),
+            data.get("humidity_rh"), data.get("light_raw"), data.get("predicted_temperature_1h"),
+            int(bool(data.get("threshold_alert"))), int(bool(data.get("prediction_alert"))),
+            int(bool(data.get("alarm_enabled"))), int(bool(data.get("dht_ok"))), payload))
+    update_10min_window()
+
+class ApiHandler(BaseHTTPRequestHandler):
+    def send_json(self, value, status=200):
+        raw = json.dumps(value, ensure_ascii=False).encode("utf-8")
+        self.send_response(status); self.send_header("Content-Type", "application/json; charset=utf-8"); self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw)
+    def do_GET(self):
+        if self.path == "/" or self.path.startswith("/dashboard"):
+            path = os.path.join(BASE, "dashboard.html")
+            with open(path, "rb") as f: raw = f.read()
+            self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw); return
+        if self.path.startswith("/api/latest"):
+            with sqlite3.connect(DB_PATH) as db: row = db.execute("SELECT raw_json,received_at FROM telemetry ORDER BY id DESC LIMIT 1").fetchone()
+            self.send_json({"received_at": row[1], "data": json.loads(row[0])} if row else {"data": None}); return
+        if self.path.startswith("/api/history"):
+            with sqlite3.connect(DB_PATH) as db: rows = db.execute("SELECT received_at,temperature_c,humidity_rh,light_raw,predicted_temperature_1h,threshold_alert,prediction_alert FROM telemetry ORDER BY id DESC LIMIT 100").fetchall()
+            self.send_json([dict(zip(["received_at","temperature_c","humidity_rh","light_raw","predicted_temperature_1h","threshold_alert","prediction_alert"], r)) for r in rows]); return
+        if self.path.startswith("/api/window1m"):
+            with sqlite3.connect(DB_PATH) as db: row = db.execute("SELECT window_end,sample_count,temperature_mean,temperature_variance,humidity_mean,humidity_variance,threshold_alert FROM window_stats ORDER BY id DESC LIMIT 1").fetchone()
+            self.send_json(dict(zip(["window_end","sample_count","temperature_mean","temperature_variance","humidity_mean","humidity_variance","threshold_alert"], row)) if row else {"data": None}); return
+        self.send_json({"service":"esp32-environment-upper-layer","endpoints":["/api/latest","/api/history","/api/window1m"]})
+    def log_message(self, *_): pass
+
+def on_connect(client, userdata, flags, reason_code, properties=None):
+    print("MQTT connected:", reason_code); client.subscribe(CFG["mqtt_topic"])
+def on_message(client, userdata, message):
+    try: save_payload(message.payload.decode("utf-8")); print("stored", message.topic)
+    except Exception as exc: print("invalid telemetry:", exc)
+
+def main():
+    init_db(); client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="upper-layer-collector"); client.on_connect = on_connect; client.on_message = on_message
+    client.connect(CFG["mqtt_host"], int(CFG["mqtt_port"]), 60); client.loop_start()
+    server = ThreadingHTTPServer((CFG["http_host"], int(CFG["http_port"])), ApiHandler); print(f"HTTP API: http://{CFG['http_host']}:{CFG['http_port']}")
+    try: server.serve_forever()
+    except KeyboardInterrupt: pass
+    finally: client.loop_stop(); server.server_close()
+if __name__ == "__main__": main()

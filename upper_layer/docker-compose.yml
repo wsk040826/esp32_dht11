@@ -1,0 +1,14 @@
+services:
+  mqtt:
+    image: eclipse-mosquitto:2
+    ports: ["1883:1883"]
+    volumes:
+      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+  dashboard:
+    build: .
+    ports: ["8080:8080"]
+    environment:
+      MQTT_HOST: mqtt
+    depends_on: [mqtt]
+    volumes:
+      - ./environment.db:/app/environment.db
