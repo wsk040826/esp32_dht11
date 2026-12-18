@@ -15,6 +15,9 @@ upper_layer/spark_output/
 # ---- 公网隧道工具：二进制与运行时生成物 ----
 tools/cloudflared.exe
 tools/cloudflared
+tools/cpolar.exe
+tools/cpolar
+tools/cpolar*.zip
 tools/qr.png
 tools/maozi_qr.png
 tools/latest_url.txt
