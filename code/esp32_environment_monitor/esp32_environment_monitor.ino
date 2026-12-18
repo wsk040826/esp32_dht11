@@ -12,6 +12,7 @@
  */
 
 #include <WiFi.h>
+#include <WiFiUdp.h>
 #include <WebServer.h>
 #include <math.h>
 #include <string.h>
@@ -32,6 +33,46 @@ constexpr uint8_t STATUS_PIN = 2;
 constexpr uint32_t TELEMETRY_INTERVAL_MS = 2000;
 constexpr uint32_t MQTT_RECONNECT_INTERVAL_MS = 5000;
 constexpr size_t REGRESSION_WINDOW = 30;
+
+// ------------------------- Broker 自动发现 -------------------------
+// 电脑端 server.py 在 UDP 9999 端口应答；板子上电/连不上时广播一声 "ENV_BROKER?"，
+// 谁应答就把谁当作 MQTT broker。这样电脑在热点下的 IP 变了也不用重新烧固件。
+constexpr uint16_t BROKER_DISCOVERY_PORT = 9999;
+char brokerHost[40];
+WiFiUDP discoveryUdp;
+
+bool discoverBroker() {
+  strncpy(brokerHost, MQTT_HOST, sizeof(brokerHost) - 1);
+  brokerHost[sizeof(brokerHost) - 1] = 0;
+  if (WiFi.status() != WL_CONNECTED) return false;
+  discoveryUdp.begin(BROKER_DISCOVERY_PORT);
+  IPAddress bcast = WiFi.broadcastIP();
+  for (int attempt = 0; attempt < 3; attempt++) {
+    discoveryUdp.beginPacket(bcast, BROKER_DISCOVERY_PORT);
+    discoveryUdp.write((const uint8_t*)"ENV_BROKER?", 11);
+    discoveryUdp.endPacket();
+    uint32_t t0 = millis();
+    while (millis() - t0 < 1200) {
+      if (discoveryUdp.parsePacket() >= 10) {
+        char buf[32];
+        int n = discoveryUdp.read(buf, sizeof(buf) - 1);
+        if (n < 0) n = 0;
+        buf[n] = 0;
+        if (strncmp(buf, "ENV_BROKER", 10) == 0) {
+          strncpy(brokerHost, discoveryUdp.remoteIP().toString().c_str(), sizeof(brokerHost) - 1);
+          brokerHost[sizeof(brokerHost) - 1] = 0;
+          Serial.printf("Broker discovered: %s\n", brokerHost);
+          discoveryUdp.stop();
+          return true;
+        }
+      }
+      delay(5);
+    }
+  }
+  discoveryUdp.stop();
+  Serial.printf("Broker discovery failed, fallback to %s\n", brokerHost);
+  return false;
+}
 
 // ------------------------- Minimal DHT11 driver -------------------------
 bool readDht11(float& temperatureC, float& humidity) {
@@ -84,7 +125,7 @@ class SimpleMqtt {
   bool connected() const { return client_.connected(); }
 
   bool connect(const char* clientId, const char* user, const char* password) {
-    if (!client_.connect(MQTT_HOST, MQTT_PORT)) return false;
+    if (!client_.connect(brokerHost, MQTT_PORT)) return false;
     uint8_t packet[256];
     size_t p = 0;
     packet[p++] = 0x10;
@@ -220,13 +261,22 @@ void setup() {
   web.on("/api/status", HTTP_GET, handleStatus);
   web.on("/api/control", HTTP_GET, handleControl);
   web.onNotFound([]() { web.send(404, "application/json", "{\"error\":\"not found\"}"); });
-  connectWiFi(); web.begin();
+  connectWiFi(); discoverBroker(); web.begin();
 }
 
 void loop() {
   if (WiFi.status() != WL_CONNECTED) { connectWiFi(); delay(100); return; }
   web.handleClient(); mqtt.loop();
-  if (!mqtt.connected() && millis() - lastMqttReconnect >= MQTT_RECONNECT_INTERVAL_MS) { lastMqttReconnect = millis(); Serial.println(mqtt.connect(MQTT_CLIENT_ID, MQTT_USER, MQTT_PASSWORD) ? "MQTT connected" : "MQTT connect failed"); }
+  if (!mqtt.connected() && millis() - lastMqttReconnect >= MQTT_RECONNECT_INTERVAL_MS) {
+    lastMqttReconnect = millis();
+    if (mqtt.connect(MQTT_CLIENT_ID, MQTT_USER, MQTT_PASSWORD)) {
+      Serial.println("MQTT connected");
+    } else {
+      // 连不上时重新广播找一次 broker（电脑 IP 可能变了）
+      discoverBroker();
+      Serial.println(mqtt.connect(MQTT_CLIENT_ID, MQTT_USER, MQTT_PASSWORD) ? "MQTT connected" : "MQTT connect failed");
+    }
+  }
   if (millis() - lastTelemetry < TELEMETRY_INTERVAL_MS) return;
   lastTelemetry = millis();
   lastDhtOk = readDht11(lastTemperature, lastHumidity);

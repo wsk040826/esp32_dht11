@@ -5,13 +5,15 @@
 ## 使用方法
 
 1. 用 Arduino IDE 打开 `esp32_environment_monitor_sim.ino`。
-2. 修改代码顶部的：
+2. 把同目录的 `secrets.example.h` 复制为 `secrets.h`，填入：
 
    ```cpp
    const char* WIFI_SSID = "手机热点名称";
    const char* WIFI_PASSWORD = "手机热点密码";
    const char* MQTT_HOST = "运行 Mosquitto 的电脑IP";
    ```
+
+   （`secrets.h` 不会提交到 GitHub。固件上电后会先 UDP 广播 `ENV_BROKER?` 自动寻找运行 `server.py` 的电脑，找不到才用这里的 `MQTT_HOST`。）
 
 3. 开发板选择 `ESP32 Dev Module`，上传并打开串口监视器，波特率 `115200`。
 4. 串口输出中出现 `Wi-Fi connected, IP=...` 后，说明 ESP32 已连上 Wi-Fi。

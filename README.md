@@ -48,6 +48,13 @@ python server.py
 
 1. 把 `code/esp32_environment_monitor/secrets.example.h` 复制为同目录的 `secrets.h`，填入自己的 Wi-Fi 名称/密码和 `MQTT_HOST`（模拟版在 `code_sim/...` 同理）。
 2. Arduino IDE 打开 `.ino`，开发板选 **ESP32 Dev Module**，上传；串口监视器 115200。
+3. **Broker 自动发现**：板子上电后会 UDP 广播 `ENV_BROKER?`（端口 9999），电脑上的 `server.py` 会应答自己的 IP，所以手机热点给电脑换了 IP 也不用重新烧固件。只需在电脑防火墙放行一次 UDP 9999：
+
+   ```powershell
+   New-NetFirewallRule -DisplayName "EnvBroker UDP 9999" -Direction Inbound -Protocol UDP -LocalPort 9999 -Action Allow
+   ```
+
+   发现失败时会退回 `secrets.h` 里的 `MQTT_HOST`；串口出现 `Broker discovered: x.x.x.x` 即成功。
 
 | 引脚 | 连接 |
 | --- | --- |

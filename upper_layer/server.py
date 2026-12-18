@@ -1,5 +1,5 @@
 """MQTT -> SQLite upper-layer collector for the ESP32 monitor."""
-import json, os, sqlite3, threading, statistics
+import json, os, socket, sqlite3, threading, statistics
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -81,8 +81,30 @@ def on_message(client, userdata, message):
     try: save_payload(message.payload.decode("utf-8")); print("stored", message.topic)
     except Exception as exc: print("invalid telemetry:", exc)
 
+DISCOVERY_PORT = 9999
+
+def udp_responder():
+    """应答 ESP32 在局域网里的广播 "ENV_BROKER?"，让它自动找到运行本服务的电脑。
+    这样电脑在手机热点下的 IP 变化后，板子不用重新烧固件。"""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        sock.bind(("0.0.0.0", DISCOVERY_PORT))
+    except OSError as exc:
+        print("UDP discovery disabled:", exc); return
+    print(f"UDP discovery: listening on {DISCOVERY_PORT} (ESP32 broker auto-discovery)")
+    while True:
+        try:
+            data, addr = sock.recvfrom(256)
+            if data.startswith(b"ENV_BROKER"):
+                sock.sendto(b"ENV_BROKER", addr)
+                print("broker discovery reply ->", addr[0])
+        except Exception:
+            pass
+
 def main():
-    init_db(); client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="upper-layer-collector"); client.on_connect = on_connect; client.on_message = on_message
+    init_db(); threading.Thread(target=udp_responder, daemon=True).start()
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="upper-layer-collector"); client.on_connect = on_connect; client.on_message = on_message
     client.connect(CFG["mqtt_host"], int(CFG["mqtt_port"]), 60); client.loop_start()
     server = ThreadingHTTPServer((CFG["http_host"], int(CFG["http_port"])), ApiHandler); print(f"HTTP API: http://{CFG['http_host']}:{CFG['http_port']}")
     try: server.serve_forever()
