@@ -18,8 +18,12 @@ CFG["mqtt_host"] = os.getenv("MQTT_HOST", CFG["mqtt_host"])
 CFG["mqtt_port"] = int(os.getenv("MQTT_PORT", CFG["mqtt_port"]))
 CFG["http_host"] = os.getenv("HTTP_HOST", CFG["http_host"])
 CFG["http_port"] = int(os.getenv("HTTP_PORT", CFG["http_port"]))
+CFG["cloud_mqtt_host"] = os.getenv("CLOUD_MQTT_HOST", CFG.get("cloud_mqtt_host", ""))
+CFG["cloud_mqtt_port"] = int(os.getenv("CLOUD_MQTT_PORT", CFG.get("cloud_mqtt_port", 1883)))
+CFG["cloud_mqtt_topic"] = os.getenv("CLOUD_MQTT_TOPIC", CFG.get("cloud_mqtt_topic", "esp32-dht11/wsk040826/snapshot"))
 DB_PATH = os.path.join(BASE, CFG.get("database", "environment.db"))
 DB_LOCK = threading.Lock()
+CLOUD_CLIENT = None
 
 def init_db():
     with sqlite3.connect(DB_PATH) as db:
@@ -44,6 +48,43 @@ def update_10min_window():
         db.execute("INSERT INTO window_stats(window_end,sample_count,temperature_mean,temperature_variance,humidity_mean,humidity_variance,threshold_alert) VALUES(?,?,?,?,?,?,?)", tuple(result.values()))
         return result
 
+def build_cloud_snapshot():
+    with DB_LOCK, sqlite3.connect(DB_PATH) as db:
+        row = db.execute("SELECT raw_json, received_at FROM telemetry ORDER BY id DESC LIMIT 1").fetchone()
+        if not row: return None
+        hist = db.execute("SELECT received_at, temperature_c, humidity_rh FROM telemetry ORDER BY id DESC LIMIT 60").fetchall()
+        win = db.execute("SELECT window_end, sample_count, temperature_mean, temperature_variance, humidity_mean, humidity_variance, threshold_alert FROM window_stats ORDER BY id DESC LIMIT 1").fetchone()
+    return {
+        "received_at": row[1],
+        "latest": json.loads(row[0]),
+        "window": dict(zip(["window_end","sample_count","temperature_mean","temperature_variance","humidity_mean","humidity_variance","threshold_alert"], win)) if win else None,
+        "history": [{"received_at": r[0], "temperature_c": r[1], "humidity_rh": r[2]} for r in hist],
+    }
+
+def publish_cloud_snapshot():
+    if CLOUD_CLIENT is None or not CFG.get("cloud_mqtt_host"): return
+    try:
+        snap = build_cloud_snapshot()
+        if snap: CLOUD_CLIENT.publish(CFG["cloud_mqtt_topic"], json.dumps(snap, ensure_ascii=False), qos=0, retain=True)
+    except Exception:
+        pass
+
+def start_cloud_bridge():
+    global CLOUD_CLIENT
+    host = (CFG.get("cloud_mqtt_host") or "").strip()
+    if not host: return
+    def _on_connect(client, userdata, flags, reason_code, properties=None):
+        print(f"Cloud MQTT connected: {host}:{CFG['cloud_mqtt_port']} ({reason_code}) -> {CFG['cloud_mqtt_topic']}")
+        publish_cloud_snapshot()
+    try:
+        c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"esp32-bridge-{os.getpid()}")
+        c.on_connect = _on_connect
+        c.connect_async(host, int(CFG["cloud_mqtt_port"]), 60)
+        c.loop_start()
+        CLOUD_CLIENT = c
+    except Exception as exc:
+        print("Cloud MQTT bridge disabled:", exc)
+
 def save_payload(payload):
     data = json.loads(payload)
     with DB_LOCK, sqlite3.connect(DB_PATH) as db:
@@ -53,6 +94,7 @@ def save_payload(payload):
             int(bool(data.get("threshold_alert"))), int(bool(data.get("prediction_alert"))),
             int(bool(data.get("alarm_enabled"))), int(bool(data.get("dht_ok"))), payload))
     update_10min_window()
+    publish_cloud_snapshot()
 
 class ApiHandler(BaseHTTPRequestHandler):
     def send_json(self, value, status=200):
@@ -103,11 +145,13 @@ def udp_responder():
             pass
 
 def main():
-    init_db(); threading.Thread(target=udp_responder, daemon=True).start()
+    init_db(); threading.Thread(target=udp_responder, daemon=True).start(); start_cloud_bridge()
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="upper-layer-collector"); client.on_connect = on_connect; client.on_message = on_message
     client.connect(CFG["mqtt_host"], int(CFG["mqtt_port"]), 60); client.loop_start()
     server = ThreadingHTTPServer((CFG["http_host"], int(CFG["http_port"])), ApiHandler); print(f"HTTP API: http://{CFG['http_host']}:{CFG['http_port']}")
     try: server.serve_forever()
     except KeyboardInterrupt: pass
-    finally: client.loop_stop(); server.server_close()
+    finally:
+        if CLOUD_CLIENT is not None: CLOUD_CLIENT.loop_stop()
+        client.loop_stop(); server.server_close()
 if __name__ == "__main__": main()

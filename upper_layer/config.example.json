@@ -4,5 +4,8 @@
   "mqtt_topic": "home/bedroom/telemetry",
   "http_host": "127.0.0.1",
   "http_port": 8080,
-  "database": "environment.db"
+  "database": "environment.db",
+  "cloud_mqtt_host": "broker-cn.emqx.io",
+  "cloud_mqtt_port": 1883,
+  "cloud_mqtt_topic": "esp32-dht11/wsk040826/snapshot"
 }
